@@ -1,0 +1,14 @@
+{
+    "target": "esp32s3",
+    "builds": [
+        {
+            "name": "elderly-guardian"
+        },
+        {
+            "name": "elderly-guardian-no-psram",
+            "sdkconfig_append": [
+                "CONFIG_SPIRAM=n"
+            ]
+        }
+    ]
+}
