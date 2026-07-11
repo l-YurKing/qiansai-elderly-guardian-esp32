@@ -1,173 +1,157 @@
-# An MCP-based Chatbot
+# 小智老人陪护 AI
 
-(English | [中文](README_zh.md) | [日本語](README_ja.md))
+基于 ESP32-S3、飞书家属端和视觉云台构建的双端智能陪护系统。
 
-## Introduction
+本项目不是单纯的语音聊天机器人。它面向老人日常生活，把语音陪伴、提醒与照护计划、家属远程联系、视觉观察、病例档案和设备管理连接成一个完整闭环：老人主要通过语音和屏幕使用，家属主要通过飞书远程查看、管理和留言。
 
-👉 [Human: Give AI a camera vs AI: Instantly finds out the owner hasn't washed hair for three days【bilibili】](https://www.bilibili.com/video/BV1bpjgzKEhd/)
+<p align="center">
+  <img src="docs/elderly-guardian/system-prototype.jpg" alt="小智老人陪护 AI 系统原型" width="760">
+</p>
 
-👉 [Handcraft your AI girlfriend, beginner's guide【bilibili】](https://www.bilibili.com/video/BV1XnmFYLEJN/)
+## 项目亮点
 
-As a voice interaction entry, the XiaoZhi AI chatbot leverages the AI capabilities of large models like Qwen / DeepSeek, and achieves multi-terminal control via the MCP protocol.
+- **双端产品形态**：老人端使用语音、屏幕、按键和蜂鸣器；家属端使用飞书文字与图片。
+- **自然语言驱动能力**：用户直接说人话，大模型负责理解并编译为结构化任务，不要求用户记固定命令。
+- **确定性执行**：对长期或有副作用的动作，大模型负责理解和编译，任务经过能力校验、必要确认和策略检查后，再由固定程序执行。
+- **自研陪护硬件**：围绕 ESP32-S3 设计老人陪护板，整合音频、屏幕、按键、TF 卡、蜂鸣器、电源和扩展接口。
+- **视觉与远程照护**：独立摄像头、双轴云台、人脸识别和飞书通知协同，实现远程查看与周期观察。
+- **本地与云端协作**：本地负责实时交互、硬件动作和持久化；云端负责自然语言理解、任务编排、视觉分析和家属通道。
 
-<img src="docs/mcp-based-graph.jpg" alt="Control everything via MCP" width="320">
+## 已实现能力
 
-## Version Notes
+| 能力 | 老人端 | 家属端 |
+| --- | --- | --- |
+| 语音陪伴 | 离线唤醒、自然语音对话、TTS 播报、屏幕状态反馈 | 通过飞书查看设备是否在线 |
+| 提醒与照护 | 倒计时、闹钟、用药提醒、照护事项、蜂鸣器与语音提醒 | 创建、查询和清除提醒 |
+| 双向转告 | 语音说“告诉家里人……” | 给小智留言，由设备向老人播报“家属转告您……” |
+| 自动观察 | 到点联动摄像头执行观察 | 用自然语言创建、查看和停止周期观察任务 |
+| 视觉能力 | 摄像头状态、人脸识别、人脸录入、目标跟踪 | 远程看监控、拍照、获取视觉分析结果 |
+| 云台控制 | 语音控制上下左右、回中和停止 | 远程调整摄像头方向 |
+| 档案与病例 | TF 卡保存老人档案、照护计划和行为数据 | 通过文字或病例图片补充老人信息 |
+| 设置与状态 | 首页状态、老人档案、定时任务、摄像头状态、人脸清除、恢复出厂设置 | 查看默认设置、自动观察和设备状态 |
 
-The current v2 version is incompatible with the v1 partition table, so it is not possible to upgrade from v1 to v2 via OTA. For partition table details, see [partitions/v2/README.md](partitions/v2/README.md).
+<p align="center">
+  <img src="docs/elderly-guardian/capability-overview.png" alt="小智智能陪护系统能力概览" width="900">
+</p>
 
-All hardware running v1 can be upgraded to v2 by manually flashing the firmware.
+## 核心设计
 
-The stable version of v1 is 1.9.2. You can switch to v1 by running `git checkout v1`. The v1 branch will be maintained until February 2026.
+系统坚持“AI 负责理解，程序负责执行”的原则。
 
-### Features Implemented
+自然语言从语音端或飞书进入后，云端大模型先结合当前时间、设备状态、老人档案和已有任务进行理解，输出标准化任务。能力中枢随后完成参数校验、确认、安全策略和执行分发；板端只接收明确的动作与数据，不靠模糊文本猜测应该怎样操作硬件。
 
-- Wi-Fi / ML307 Cat.1 4G
-- Offline voice wake-up [ESP-SR](https://github.com/espressif/esp-sr)
-- Supports two communication protocols ([Websocket](docs/websocket.md) or MQTT+UDP)
-- Uses OPUS audio codec
-- Voice interaction based on streaming ASR + LLM + TTS architecture
-- Speaker recognition, identifies the current speaker [3D Speaker](https://github.com/modelscope/3D-Speaker)
-- OLED / LCD display, supports emoji display
-- Battery display and power management
-- Multi-language support (Chinese, English, Japanese)
-- Supports ESP32-C3, ESP32-S3, ESP32-P4 chip platforms
-- Device-side MCP for device control (Speaker, LED, Servo, GPIO, etc.)
-- Cloud-side MCP to extend large model capabilities (smart home control, PC desktop operation, knowledge search, email, etc.)
-- Customizable wake words, fonts, emojis, and chat backgrounds with online web-based editing ([Custom Assets Generator](https://github.com/78/xiaozhi-assets-generator))
+典型流程如下：
 
-## Hardware
+~~~text
+老人语音 / 家属飞书
+        ↓
+上下文快照 + 大模型语义编译
+        ↓
+结构化任务（intent / target / params）
+        ↓
+能力中枢（校验 / 确认 / 策略）
+        ↓
+主板 / 摄像头 / 云台 / 飞书 / 本地存储
+        ↓
+结果反馈 + 全链路任务轨迹
+~~~
 
-### Breadboard DIY Practice
+这种设计保留了自然语言交互的灵活性，同时避免让大模型在执行阶段自由控制长期任务、摄像头或通知对象。
 
-See the Feishu document tutorial:
+<p align="center">
+  <img src="docs/elderly-guardian/software-architecture.png" alt="小智老人陪护 AI 软件架构" width="900">
+</p>
 
-👉 ["XiaoZhi AI Chatbot Encyclopedia"](https://ccnphfhqs21z.feishu.cn/wiki/F5krwD16viZoF0kKkvDcrZNYnhb?from=from_copylink)
+## 硬件组成
 
-Breadboard demo:
+主控采用 ESP32-S3。老人陪护板围绕真实使用场景整合以下模块：
 
-![Breadboard Demo](docs/v1/wiring2.jpg)
+- 2.4 英寸 SPI LCD 与陪护状态 UI
+- ES8388 音频编解码、麦克风、扬声器
+- XL9555 IO 扩展、四键操作与蜂鸣器
+- TF 卡本地档案和任务持久化
+- 独立摄像头模块与 I2C 状态桥接
+- 水平、俯仰双舵机云台
+- 7.4 V 电池输入、5 V 与 6.26 V 电源模块
+- 自制老人陪护 PCB 与 ESP32-S3 最小系统适配
 
-### Supports 70+ Open Source Hardware (Partial List)
+<table>
+  <tr>
+    <td width="50%"><img src="docs/elderly-guardian/custom-board.jpg" alt="自制老人陪护板"></td>
+    <td width="50%"><img src="docs/elderly-guardian/camera-gimbal.jpg" alt="摄像头与双轴云台"></td>
+  </tr>
+  <tr>
+    <td align="center">自制老人陪护板</td>
+    <td align="center">摄像头与双轴云台原型</td>
+  </tr>
+</table>
 
-- <a href="https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-shi-zhan-pai-esp32-s3-kai-fa-ban" target="_blank" title="LiChuang ESP32-S3 Development Board">LiChuang ESP32-S3 Development Board</a>
-- <a href="https://github.com/espressif/esp-box" target="_blank" title="Espressif ESP32-S3-BOX3">Espressif ESP32-S3-BOX3</a>
-- <a href="https://docs.m5stack.com/zh_CN/core/CoreS3" target="_blank" title="M5Stack CoreS3">M5Stack CoreS3</a>
-- <a href="https://docs.m5stack.com/en/atom/Atomic%20Echo%20Base" target="_blank" title="AtomS3R + Echo Base">M5Stack AtomS3R + Echo Base</a>
-- <a href="https://gf.bilibili.com/item/detail/1108782064" target="_blank" title="Magic Button 2.4">Magic Button 2.4</a>
-- <a href="https://www.waveshare.net/shop/ESP32-S3-Touch-AMOLED-1.8.htm" target="_blank" title="Waveshare ESP32-S3-Touch-AMOLED-1.8">Waveshare ESP32-S3-Touch-AMOLED-1.8</a>
-- <a href="https://github.com/Xinyuan-LilyGO/T-Circle-S3" target="_blank" title="LILYGO T-Circle-S3">LILYGO T-Circle-S3</a>
-- <a href="https://oshwhub.com/tenclass01/xmini_c3" target="_blank" title="XiaGe Mini C3">XiaGe Mini C3</a>
-- <a href="https://oshwhub.com/movecall/cuican-ai-pendant-lights-up-y" target="_blank" title="Movecall CuiCan ESP32S3">CuiCan AI Pendant</a>
-- <a href="https://github.com/WMnologo/xingzhi-ai" target="_blank" title="WMnologo-Xingzhi-1.54">WMnologo-Xingzhi-1.54TFT</a>
-- <a href="https://www.seeedstudio.com/SenseCAP-Watcher-W1-A-p-5979.html" target="_blank" title="SenseCAP Watcher">SenseCAP Watcher</a>
-- <a href="https://www.bilibili.com/video/BV1BHJtz6E2S/" target="_blank" title="ESP-HI Low Cost Robot Dog">ESP-HI Low Cost Robot Dog</a>
+<p align="center">
+  <img src="docs/elderly-guardian/pcb-layout.png" alt="自制老人陪护板 PCB" width="760">
+</p>
 
-<div style="display: flex; justify-content: space-between;">
-  <a href="docs/v1/lichuang-s3.jpg" target="_blank" title="LiChuang ESP32-S3 Development Board">
-    <img src="docs/v1/lichuang-s3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/espbox3.jpg" target="_blank" title="Espressif ESP32-S3-BOX3">
-    <img src="docs/v1/espbox3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/m5cores3.jpg" target="_blank" title="M5Stack CoreS3">
-    <img src="docs/v1/m5cores3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/atoms3r.jpg" target="_blank" title="AtomS3R + Echo Base">
-    <img src="docs/v1/atoms3r.jpg" width="240" />
-  </a>
-  <a href="docs/v1/magiclick.jpg" target="_blank" title="Magic Button 2.4">
-    <img src="docs/v1/magiclick.jpg" width="240" />
-  </a>
-  <a href="docs/v1/waveshare.jpg" target="_blank" title="Waveshare ESP32-S3-Touch-AMOLED-1.8">
-    <img src="docs/v1/waveshare.jpg" width="240" />
-  </a>
-  <a href="docs/v1/lilygo-t-circle-s3.jpg" target="_blank" title="LILYGO T-Circle-S3">
-    <img src="docs/v1/lilygo-t-circle-s3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/xmini-c3.jpg" target="_blank" title="XiaGe Mini C3">
-    <img src="docs/v1/xmini-c3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/movecall-cuican-esp32s3.jpg" target="_blank" title="CuiCan">
-    <img src="docs/v1/movecall-cuican-esp32s3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/wmnologo_xingzhi_1.54.jpg" target="_blank" title="WMnologo-Xingzhi-1.54">
-    <img src="docs/v1/wmnologo_xingzhi_1.54.jpg" width="240" />
-  </a>
-  <a href="docs/v1/sensecap_watcher.jpg" target="_blank" title="SenseCAP Watcher">
-    <img src="docs/v1/sensecap_watcher.jpg" width="240" />
-  </a>
-  <a href="docs/v1/esp-hi.jpg" target="_blank" title="ESP-HI Low Cost Robot Dog">
-    <img src="docs/v1/esp-hi.jpg" width="240" />
-  </a>
-</div>
+## 本项目的主要设计与实现
 
-## Software
+相较于通用小智语音固件，本项目重点完成了面向老人陪护场景的二次设计：
 
-### Firmware Flashing
+- 新增 **elderly-guardian** 自定义 Board，实现屏幕、音频、按键、蜂鸣器、TF 卡和云台的一体化接入。
+- 设计老人友好的首页与设置中心，使设备当前状态、档案、任务和摄像头状态可见。
+- 建立主板与独立摄像头之间的视觉桥接，支持人体状态、人脸身份、录入进度与跟踪坐标同步。
+- 实现提醒、闹钟、照护计划和本地档案的 TF 卡持久化。
+- 打通老人语音端与家属飞书端，支持双向转告、远程状态查询、视觉查看和任务管理。
+- 增加工作流与自动观察，使一次性任务和周期观察都能由自然语言创建并按计划执行。
+- 将云端能力收拢为统一能力接口，加入上下文快照、任务校验和全链路轨迹。
+- 对长期或有副作用的动作采用结构化编译和确定性执行，避免把硬件控制直接交给大模型。
 
-For beginners, it is recommended to use the firmware that can be flashed without setting up a development environment.
+## 仓库范围
 
-The firmware connects to the official [xiaozhi.me](https://xiaozhi.me) server by default. Personal users can register an account to use the Qwen real-time model for free.
+本仓库主要保存 **ESP32-S3 老人端固件与自定义板级实现**。核心代码位于：
 
-👉 [Beginner's Firmware Flashing Guide](https://ccnphfhqs21z.feishu.cn/wiki/Zpz4wXBtdimBrLk25WdcXzxcnNS)
+~~~text
+main/boards/elderly-guardian/
+├── elderly_guardian_board.*   # 板级集成与能力注册
+├── display_setup.*            # 陪护 UI
+├── tf_storage.*               # TF 卡数据
+├── schedule_service.*         # 提醒与定时任务
+├── camera_driver.*            # 摄像头接口
+├── vision_bridge.*            # 主板与视觉端状态桥接
+├── motor_controller.*         # 双轴云台
+└── xl9555_expander.*          # 按键、蜂鸣器与 IO 扩展
+~~~
 
-### Development Environment
+完整产品还包括配套的 Python 云端服务、飞书机器人和独立摄像头程序。账号密钥、老人真实数据、局域网地址等敏感配置不会提交到公开仓库。
 
-- Cursor or VSCode
-- Install ESP-IDF plugin, select SDK version 5.4 or above
-- Linux is better than Windows for faster compilation and fewer driver issues
-- This project uses Google C++ code style, please ensure compliance when submitting code
+## 编译与烧录
 
-### Developer Documentation
+开发环境建议使用 ESP-IDF 5.4 或更高版本。
 
-- [Custom Board Guide](docs/custom-board.md) - Learn how to create custom boards for XiaoZhi AI
-- [MCP Protocol IoT Control Usage](docs/mcp-usage.md) - Learn how to control IoT devices via MCP protocol
-- [MCP Protocol Interaction Flow](docs/mcp-protocol.md) - Device-side MCP protocol implementation
-- [MQTT + UDP Hybrid Communication Protocol Document](docs/mqtt-udp.md)
-- [A detailed WebSocket communication protocol document](docs/websocket.md)
+~~~powershell
+idf.py set-target esp32s3
+idf.py menuconfig
+# Board Type 选择 Elderly Guardian
+idf.py build
+idf.py -p COMx flash monitor
+~~~
 
-## Large Model Configuration
+首次使用前需要根据实际硬件确认屏幕、音频、TF 卡、摄像头桥接和舵机引脚。项目中的本地服务器地址、Wi-Fi 和飞书配置应通过私有配置注入，不要直接写入公开源码。
 
-If you already have a XiaoZhi AI chatbot device and have connected to the official server, you can log in to the [xiaozhi.me](https://xiaozhi.me) console for configuration.
+## 当前状态
 
-👉 [Backend Operation Video Tutorial (Old Interface)](https://www.bilibili.com/video/BV1jUCUY2EKM/)
+项目目前处于可运行原型阶段，已经完成语音端、飞书端、摄像头端和自制硬件的联调，并能够展示从自然语言理解到真实硬件执行和家属反馈的完整流程。
 
-## Related Open Source Projects
+本项目用于学习、课程设计与智能陪护原型验证，不属于医疗器械，不能替代专业医疗诊断、紧急呼叫或人工照护。
 
-For server deployment on personal computers, refer to the following open-source projects:
+## 后续规划
 
-- [xinnan-tech/xiaozhi-esp32-server](https://github.com/xinnan-tech/xiaozhi-esp32-server) Python server
-- [joey-zhou/xiaozhi-esp32-server-java](https://github.com/joey-zhou/xiaozhi-esp32-server-java) Java server
-- [AnimeAIChat/xiaozhi-server-go](https://github.com/AnimeAIChat/xiaozhi-server-go) Golang server
-- [hackers365/xiaozhi-esp32-server-golang](https://github.com/hackers365/xiaozhi-esp32-server-golang) Golang server
+- 接入多摄像头，覆盖客厅、卧室等多个房间并支持自然语言选取观察位置。
+- 加入可穿戴手表，采集血氧、心率和姿态信息，形成语音、视觉与传感数据协同。
+- 继续完善长期记忆、照护偏好和家属侧状态展示。
+- 优化自制 PCB、电源、结构件与整机可靠性，形成完整陪护设备生态。
 
-Other client projects using the XiaoZhi communication protocol:
+## 开源说明
 
-- [huangjunsen0406/py-xiaozhi](https://github.com/huangjunsen0406/py-xiaozhi) Python client
-- [TOM88812/xiaozhi-android-client](https://github.com/TOM88812/xiaozhi-android-client) Android client
-- [100askTeam/xiaozhi-linux](http://github.com/100askTeam/xiaozhi-linux) Linux client by 100ask
-- [78/xiaozhi-sf32](https://github.com/78/xiaozhi-sf32) Bluetooth chip firmware by Sichuan
-- [QuecPython/solution-xiaozhiAI](https://github.com/QuecPython/solution-xiaozhiAI) QuecPython firmware by Quectel
+本项目基于 [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) 的 ESP32 语音交互基础能力进行开发，并与 [xinnan-tech/xiaozhi-esp32-server](https://github.com/xinnan-tech/xiaozhi-esp32-server) 的服务端框架协同。感谢原项目和社区提供的基础工作。
 
-Custom Assets Tools:
+本仓库重点记录在此基础上完成的老人陪护硬件、板级适配、交互设计和系统能力扩展。原始项目及其衍生部分继续遵循对应的开源许可证；本仓库许可证见 [LICENSE](LICENSE)。
 
-- [78/xiaozhi-assets-generator](https://github.com/78/xiaozhi-assets-generator) Custom Assets Generator (Wake words, fonts, emojis, backgrounds)
-
-## About the Project
-
-This is an open-source ESP32 project, released under the MIT license, allowing anyone to use it for free, including for commercial purposes.
-
-We hope this project helps everyone understand AI hardware development and apply rapidly evolving large language models to real hardware devices.
-
-If you have any ideas or suggestions, please feel free to raise Issues or join our [Discord](https://discord.gg/C759fGMBcZ) or QQ group: 994694848
-
-## Star History
-
-<a href="https://star-history.com/#78/xiaozhi-esp32&Date">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=78/xiaozhi-esp32&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=78/xiaozhi-esp32&type=Date" />
-   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=78/xiaozhi-esp32&type=Date" />
- </picture>
-</a>
+欢迎通过 Issues 交流硬件适配、陪护交互和系统设计问题。

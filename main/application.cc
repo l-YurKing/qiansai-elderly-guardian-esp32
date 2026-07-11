@@ -567,9 +567,11 @@ void Application::InitializeProtocol() {
                 Schedule([this]() {
                     if (GetDeviceState() == kDeviceStateSpeaking) {
                         const bool listen_after = voice_interaction_.ConsumeListenAfterSpeech();
-                        if (listen_after && listening_mode_ == kListeningModeRealtime) {
+                        const SpeechOutputRole role = voice_interaction_.CurrentSpeechRole();
+                        const bool allow_listen_after = listen_after && role != SpeechOutputRole::kChat;
+                        if (allow_listen_after && listening_mode_ == kListeningModeRealtime) {
                             SetDeviceState(kDeviceStateListening);
-                        } else if (listen_after && !IsAudioInputBlocked() && HasFollowUpListeningWindow()) {
+                        } else if (allow_listen_after && !IsAudioInputBlocked() && HasFollowUpListeningWindow()) {
                             ArmFollowUpListeningWindow();
                             SetListeningMode(kListeningModeAutoStop);
                         } else {
