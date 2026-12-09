@@ -42,11 +42,18 @@ public:
     virtual void ShowTaskProgress(const char* title, const char* message, int current, int total);
     virtual void HideCountdown();
     virtual void SetFaceRecognitionStatus(const char* status);
+    virtual void SetFamilyMessageCount(int count);
     virtual void ShowSettingsMenu(const char* title,
                                   const char* const* items,
                                   size_t item_count,
                                   size_t selected_index,
                                   const char* hint);
+    virtual void ShowSettingsActionMenu(const char* title,
+                                        const char* action_text,
+                                        const char* const* items,
+                                        size_t item_count,
+                                        size_t selected_index,
+                                        const char* hint);
     virtual void ShowSettingsDetail(const char* title, const char* body, const char* hint);
     virtual void ShowSettingsConfirm(const char* title,
                                      const char* body,

@@ -1,6 +1,15 @@
 #include "audio_service.h"
 #include <esp_log.h>
+#include <algorithm>
 #include <cstring>
+
+namespace {
+
+constexpr int kWakeHandoffDesiredDurationMs = 500;
+constexpr int kWakeHandoffPreTriggerDurationMs = 50;
+constexpr size_t kWakeHandoffMaxBufferBytes = 16 * 1024;
+
+}  // namespace
 
 #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)        \
     (esp_ae_rate_cvt_cfg_t)                                  \
@@ -63,6 +72,17 @@ void AudioService::Initialize(AudioCodec* codec) {
     codec_ = codec;
     codec_->Start();
 
+    const size_t input_channels = static_cast<size_t>(std::max(codec_->input_channels(), 1));
+    const size_t desired_handoff_samples = static_cast<size_t>(16000) *
+        kWakeHandoffDesiredDurationMs / 1000 * input_channels;
+    wake_handoff_capacity_samples_ = std::min(
+        desired_handoff_samples,
+        kWakeHandoffMaxBufferBytes / sizeof(int16_t));
+    wake_handoff_pretrigger_samples_ = std::min(
+        static_cast<size_t>(16000) * kWakeHandoffPreTriggerDurationMs / 1000 * input_channels,
+        wake_handoff_capacity_samples_);
+    wake_handoff_samples_.reserve(wake_handoff_capacity_samples_);
+
     esp_opus_dec_cfg_t opus_dec_cfg = OPUS_DEC_CFG(codec->output_sample_rate(), OPUS_FRAME_DURATION_MS);
     auto ret = esp_opus_dec_open(&opus_dec_cfg, sizeof(esp_opus_dec_cfg_t), &opus_decoder_);
     if (opus_decoder_ == nullptr) {
@@ -104,6 +124,13 @@ void AudioService::Initialize(AudioCodec* codec) {
 
     audio_processor_->OnVadStateChange([this](bool speaking) {
         voice_detected_ = speaking;
+        if (speaking && wake_handoff_waiting_for_first_vad_.exchange(false)) {
+            const int64_t replayed_us = wake_handoff_replayed_us_.load();
+            if (replayed_us > 0) {
+                ESP_LOGI(TAG, "First VAD speech after wake handoff: %lld ms",
+                    static_cast<long long>((esp_timer_get_time() - replayed_us) / 1000));
+            }
+        }
         if (callbacks_.on_vad_change) {
             callbacks_.on_vad_change(speaking);
         }
@@ -169,6 +196,7 @@ void AudioService::Start() {
 void AudioService::Stop() {
     esp_timer_stop(audio_power_timer_);
     service_stopped_ = true;
+    CancelWakeToListeningHandoff();
     xEventGroupSetBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING |
         AS_EVENT_WAKE_WORD_RUNNING |
         AS_EVENT_AUDIO_PROCESSOR_RUNNING);
@@ -236,8 +264,7 @@ void AudioService::AudioInputTask() {
         if (service_stopped_) {
             break;
         }
-        if (audio_input_need_warmup_) {
-            audio_input_need_warmup_ = false;
+        if (audio_input_need_warmup_.exchange(false)) {
             vTaskDelay(pdMS_TO_TICKS(120));
             continue;
         }
@@ -270,11 +297,18 @@ void AudioService::AudioInputTask() {
             int samples = 160; // 10ms
             std::vector<int16_t> data;
             if (ReadAudioData(data, 16000, samples)) {
-                if (bits & AS_EVENT_WAKE_WORD_RUNNING) {
+                const bool wake_word_running = bits & AS_EVENT_WAKE_WORD_RUNNING;
+                const bool processor_running = bits & AS_EVENT_AUDIO_PROCESSOR_RUNNING;
+
+                if (wake_word_running) {
                     wake_word_->Feed(data);
                 }
-                if (bits & AS_EVENT_AUDIO_PROCESSOR_RUNNING) {
-                    audio_processor_->Feed(std::move(data));
+
+                if (processor_running) {
+                    ReplayWakeToListeningHandoff();
+                    audio_processor_->Feed(data);
+                } else if (wake_word_running) {
+                    TrackWakeHandoffFrame(std::move(data));
                 }
                 continue;
             }
@@ -573,12 +607,17 @@ void AudioService::EnableWakeWordDetection(bool enable) {
     } else {
         wake_word_->Stop();
         xEventGroupClearBits(event_group_, AS_EVENT_WAKE_WORD_RUNNING);
+        if (!IsAudioProcessorRunning()) {
+            CancelWakeToListeningHandoff();
+        }
     }
 }
 
 void AudioService::EnableVoiceProcessing(bool enable) {
     ESP_LOGD(TAG, "%s voice processing", enable ? "Enabling" : "Disabling");
     if (enable) {
+        const bool input_was_running = codec_ != nullptr && codec_->input_enabled();
+        const bool wake_handoff_ready = input_was_running && HasValidWakeToListeningHandoff();
         if (!audio_processor_initialized_) {
             audio_processor_->Initialize(codec_, OPUS_FRAME_DURATION_MS, models_list_);
             audio_processor_initialized_ = true;
@@ -586,7 +625,7 @@ void AudioService::EnableVoiceProcessing(bool enable) {
 
         /* We should make sure no audio is playing */
         ResetDecoder();
-        audio_input_need_warmup_ = true;
+        audio_input_need_warmup_.store(!wake_handoff_ready);
         // Reset input resampler to clear cached data from previous mode (e.g. WakeWord)
         // This prevents buffer overflow when switching between different feed sizes
         {
@@ -597,9 +636,15 @@ void AudioService::EnableVoiceProcessing(bool enable) {
         }
         audio_processor_->Start();
         xEventGroupSetBits(event_group_, AS_EVENT_AUDIO_PROCESSOR_RUNNING);
+        ESP_LOGI(TAG, "Voice processing started: input_was_running=%s wake_handoff=%s warmup=%s",
+            input_was_running ? "true" : "false",
+            wake_handoff_ready ? "ready" : "none",
+            wake_handoff_ready ? "skipped" : "120ms");
     } else {
+        audio_input_need_warmup_.store(false);
         audio_processor_->Stop();
         xEventGroupClearBits(event_group_, AS_EVENT_AUDIO_PROCESSOR_RUNNING);
+        CancelWakeToListeningHandoff();
     }
 }
 
@@ -718,6 +763,7 @@ void AudioService::SetModelsList(srmodel_list_t* models_list) {
 
     if (wake_word_) {
         wake_word_->OnWakeWordDetected([this](const std::string& wake_word) {
+            BeginWakeToListeningHandoff();
             if (callbacks_.on_wake_word_detected) {
                 callbacks_.on_wake_word_detected(wake_word);
             }
@@ -731,4 +777,155 @@ bool AudioService::IsAfeWakeWord() {
 #else
     return false;
 #endif
+}
+
+void AudioService::BeginWakeToListeningHandoff() {
+    const size_t channels = codec_ != nullptr
+        ? static_cast<size_t>(std::max(codec_->input_channels(), 1))
+        : 1;
+    int64_t timeout_us = 0;
+    size_t retained_samples = 0;
+
+    {
+        std::lock_guard<std::mutex> lock(wake_handoff_mutex_);
+        if (wake_handoff_capacity_samples_ == 0) {
+            return;
+        }
+        if (wake_handoff_samples_.size() > wake_handoff_pretrigger_samples_) {
+            wake_handoff_samples_.erase(
+                wake_handoff_samples_.begin(),
+                wake_handoff_samples_.end() - wake_handoff_pretrigger_samples_);
+        }
+        retained_samples = wake_handoff_samples_.size();
+        const size_t remaining_samples = wake_handoff_capacity_samples_ - retained_samples;
+        timeout_us = static_cast<int64_t>(remaining_samples) * 1000000 /
+            (16000 * static_cast<int64_t>(channels));
+        wake_handoff_active_ = true;
+        wake_handoff_started_us_ = esp_timer_get_time();
+        wake_handoff_timeout_us_ = timeout_us;
+    }
+
+    ESP_LOGI(TAG,
+        "Wake-to-listening handoff started: pretrigger=%u ms capture=%lld ms buffer=%u bytes channels=%u",
+        static_cast<unsigned>(retained_samples * 1000 / (16000 * channels)),
+        static_cast<long long>(timeout_us / 1000),
+        static_cast<unsigned>(wake_handoff_capacity_samples_ * sizeof(int16_t)),
+        static_cast<unsigned>(channels));
+}
+
+void AudioService::TrackWakeHandoffFrame(std::vector<int16_t>&& data) {
+    if (data.empty()) {
+        return;
+    }
+
+    bool expired = false;
+    int64_t elapsed_us = 0;
+    {
+        std::lock_guard<std::mutex> lock(wake_handoff_mutex_);
+        if (!wake_handoff_active_) {
+            wake_handoff_samples_.insert(
+                wake_handoff_samples_.end(), data.begin(), data.end());
+            if (wake_handoff_samples_.size() > wake_handoff_pretrigger_samples_) {
+                wake_handoff_samples_.erase(
+                    wake_handoff_samples_.begin(),
+                    wake_handoff_samples_.end() - wake_handoff_pretrigger_samples_);
+            }
+            return;
+        }
+
+        elapsed_us = esp_timer_get_time() - wake_handoff_started_us_;
+        if (elapsed_us > wake_handoff_timeout_us_ ||
+            wake_handoff_samples_.size() + data.size() > wake_handoff_capacity_samples_) {
+            wake_handoff_active_ = false;
+            wake_handoff_samples_.clear();
+            wake_handoff_started_us_ = 0;
+            wake_handoff_timeout_us_ = 0;
+            expired = true;
+        } else {
+            wake_handoff_samples_.insert(
+                wake_handoff_samples_.end(), data.begin(), data.end());
+        }
+    }
+
+    if (expired) {
+        ESP_LOGW(TAG, "Wake-to-listening handoff expired before voice processing: elapsed=%lld ms",
+            static_cast<long long>(elapsed_us / 1000));
+    }
+}
+
+bool AudioService::ReplayWakeToListeningHandoff() {
+    int64_t handoff_started_us = 0;
+    size_t buffered_samples = 0;
+    bool expired = false;
+    {
+        std::lock_guard<std::mutex> lock(wake_handoff_mutex_);
+        if (!wake_handoff_active_) {
+            return false;
+        }
+
+        const int64_t now_us = esp_timer_get_time();
+        if (now_us - wake_handoff_started_us_ > wake_handoff_timeout_us_) {
+            expired = true;
+            wake_handoff_active_ = false;
+            wake_handoff_samples_.clear();
+            wake_handoff_started_us_ = 0;
+            wake_handoff_timeout_us_ = 0;
+        } else {
+            wake_handoff_active_ = false;
+            handoff_started_us = wake_handoff_started_us_;
+            buffered_samples = wake_handoff_samples_.size();
+            wake_handoff_started_us_ = 0;
+            wake_handoff_timeout_us_ = 0;
+            if (!wake_handoff_samples_.empty()) {
+                audio_processor_->Feed(wake_handoff_samples_);
+                wake_handoff_samples_.clear();
+            }
+        }
+    }
+
+    if (expired) {
+        ESP_LOGW(TAG, "Wake-to-listening handoff discarded after timeout");
+        return false;
+    }
+
+    const int64_t now_us = esp_timer_get_time();
+    wake_handoff_replayed_us_.store(now_us);
+    wake_handoff_waiting_for_first_vad_.store(buffered_samples > 0);
+    const size_t channels = codec_ != nullptr
+        ? static_cast<size_t>(std::max(codec_->input_channels(), 1))
+        : 1;
+    const size_t buffered_ms = buffered_samples * 1000 / (16000 * channels);
+    ESP_LOGI(TAG,
+        "Wake-to-listening handoff replay: buffered=%u ms gap=%lld ms",
+        static_cast<unsigned>(buffered_ms),
+        static_cast<long long>((now_us - handoff_started_us) / 1000));
+    return buffered_samples > 0;
+}
+
+bool AudioService::HasValidWakeToListeningHandoff() {
+    std::lock_guard<std::mutex> lock(wake_handoff_mutex_);
+    if (!wake_handoff_active_) {
+        return false;
+    }
+
+    if (esp_timer_get_time() - wake_handoff_started_us_ > wake_handoff_timeout_us_) {
+        wake_handoff_active_ = false;
+        wake_handoff_samples_.clear();
+        wake_handoff_started_us_ = 0;
+        wake_handoff_timeout_us_ = 0;
+        return false;
+    }
+    return true;
+}
+
+void AudioService::CancelWakeToListeningHandoff() {
+    {
+        std::lock_guard<std::mutex> lock(wake_handoff_mutex_);
+        wake_handoff_active_ = false;
+        wake_handoff_samples_.clear();
+        wake_handoff_started_us_ = 0;
+        wake_handoff_timeout_us_ = 0;
+    }
+    wake_handoff_replayed_us_.store(0);
+    wake_handoff_waiting_for_first_vad_.store(false);
 }

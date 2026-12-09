@@ -78,6 +78,12 @@ void Protocol::SendMcpMessage(const std::string& payload) {
     SendText(message);
 }
 
+void Protocol::SendFamilyCallRequest() {
+    std::string message = "{\"session_id\":\"" + session_id_ +
+                          "\",\"type\":\"family_call\",\"action\":\"request\"}";
+    SendText(message);
+}
+
 void Protocol::SendPing() {
     SendText("{\"type\":\"ping\"}");
 }

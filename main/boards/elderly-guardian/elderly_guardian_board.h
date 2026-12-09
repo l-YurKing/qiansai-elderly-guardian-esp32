@@ -38,6 +38,7 @@ public:
     Led* GetLed() override;
     std::string GetSystemPrompt() override;
     void OnCloudStatusMessage(const cJSON* root) override;
+    void OnPriorityAlertMessage(const std::string& text, const std::string& source) override;
     BoardRuntimeConfig GetRuntimeConfig() const override;
     VisionBridgeSnapshot GetVisionBridgeSnapshot() const;
 
@@ -51,6 +52,12 @@ private:
         std::string report_policy_text;
     };
 
+    struct CloudFamilyMessageItem {
+        std::string id;
+        std::string text;
+        std::string created_at;
+    };
+
     struct CloudStatusCache {
         bool received = false;
         bool server_online = false;
@@ -58,9 +65,11 @@ private:
         bool feishu_connected = false;
         bool privacy_quiet = false;
         int automation_count = 0;
+        int family_message_unread_count = 0;
         int64_t updated_at_ms = 0;
         std::string mode_label;
         std::vector<CloudAutomationItem> automations;
+        std::vector<CloudFamilyMessageItem> family_messages;
     };
 
     enum class SettingsConfirmAction : uint8_t {
@@ -95,6 +104,13 @@ private:
     static void OnVisionBridgeUpdate(void* context, const VisionBridgeUpdate& update);
     void HandleBootButtonClick();
     void HandleSettingsKey(uint8_t key);
+    bool HandleSettingsKeyLongPress(uint8_t key);
+    void HandleFamilyCallKey();
+    void EnterFamilyMessagesPage(bool direct_entry);
+    void MoveFamilyMessageSelection(int delta);
+    void ActivateFamilyMessageSelection();
+    void MarkSelectedFamilyMessageRead();
+    void RequestFamilyMessageRead(const std::string& message_id, bool mark_all);
     void EnterSettingsPage();
     void ExitSettingsPage();
     void MoveSettingsSelection(int delta);
@@ -127,6 +143,8 @@ private:
     bool settings_section_open_ = false;
     SettingsConfirmAction settings_confirm_action_ = SettingsConfirmAction::kNone;
     size_t settings_menu_index_ = 0;
+    size_t family_message_index_ = 0;
+    bool family_messages_direct_entry_ = false;
     DisplaySetup display_setup_;
     CameraDriver camera_driver_;
     MotorController motor_controller_;

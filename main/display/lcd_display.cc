@@ -1325,6 +1325,27 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_style_shadow_color(side_bar_, lv_color_hex(0x223A31), 0);
     lv_obj_align(side_bar_, LV_ALIGN_CENTER, 0, lvgl_theme->spacing(5));
 
+    family_message_badge_label_ = lv_label_create(side_bar_);
+    const int initial_family_message_count = family_message_count_.load();
+    char family_message_text[32];
+    std::snprintf(family_message_text,
+                  sizeof(family_message_text),
+                  "家属留言 %d",
+                  initial_family_message_count);
+    lv_label_set_text(family_message_badge_label_, family_message_text);
+    lv_obj_set_style_text_color(family_message_badge_label_, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_bg_color(family_message_badge_label_, care_accent, 0);
+    lv_obj_set_style_bg_opa(family_message_badge_label_, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(family_message_badge_label_, 999, 0);
+    lv_obj_set_style_pad_top(family_message_badge_label_, lvgl_theme->spacing(2), 0);
+    lv_obj_set_style_pad_bottom(family_message_badge_label_, lvgl_theme->spacing(2), 0);
+    lv_obj_set_style_pad_left(family_message_badge_label_, lvgl_theme->spacing(3), 0);
+    lv_obj_set_style_pad_right(family_message_badge_label_, lvgl_theme->spacing(3), 0);
+    lv_obj_align(family_message_badge_label_, LV_ALIGN_TOP_RIGHT, 0, 0);
+    if (initial_family_message_count <= 0) {
+        lv_obj_add_flag(family_message_badge_label_, LV_OBJ_FLAG_HIDDEN);
+    }
+
     hero_title_label_ = lv_label_create(side_bar_);
     lv_obj_set_style_text_font(hero_title_label_, &font_puhui_basic_20_4, 0);
     lv_label_set_text(hero_title_label_, "小智照护");
@@ -1600,6 +1621,29 @@ void LcdDisplay::SetFaceRecognitionStatus(const char* status) {
     lv_label_set_text(vision_face_label_, text.c_str());
 }
 
+void LcdDisplay::SetFamilyMessageCount(int count) {
+    const int safe_count = std::max(0, count);
+    family_message_count_.store(safe_count);
+    if (!setup_ui_called_) {
+        return;
+    }
+
+    DisplayLockGuard lock(this);
+    if (family_message_badge_label_ == nullptr) {
+        return;
+    }
+    if (safe_count <= 0) {
+        lv_obj_add_flag(family_message_badge_label_, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+
+    char text[32];
+    std::snprintf(text, sizeof(text), "家属留言 %d", safe_count);
+    lv_label_set_text(family_message_badge_label_, text);
+    lv_obj_remove_flag(family_message_badge_label_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(family_message_badge_label_);
+}
+
 void LcdDisplay::SetChatMessage(const char* role, const char* content) {
     if (!setup_ui_called_) {
         ESP_LOGW(TAG, "SetChatMessage('%s', '%s') called before SetupUI() - message will be lost!", role, content);
@@ -1706,6 +1750,20 @@ void LcdDisplay::EnsureSettingsPage() {
     lv_obj_set_scroll_dir(settings_menu_box_, LV_DIR_VER);
     lv_obj_align(settings_menu_box_, LV_ALIGN_BOTTOM_MID, 0, -22);
 
+    settings_action_button_ = lv_obj_create(settings_menu_box_);
+    lv_obj_set_size(settings_action_button_, 124, 32);
+    lv_obj_set_style_radius(settings_action_button_, 8, 0);
+    lv_obj_set_style_border_width(settings_action_button_, 1, 0);
+    lv_obj_set_style_pad_all(settings_action_button_, 0, 0);
+    lv_obj_set_scrollbar_mode(settings_action_button_, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_align(settings_action_button_, LV_ALIGN_TOP_MID, 0, 5);
+    lv_obj_add_flag(settings_action_button_, LV_OBJ_FLAG_HIDDEN);
+
+    settings_action_label_ = lv_label_create(settings_action_button_);
+    lv_obj_set_style_text_font(settings_action_label_, text_font, 0);
+    lv_label_set_text(settings_action_label_, "");
+    lv_obj_center(settings_action_label_);
+
     const int card_width = width_ - 46;
     const int card_height = 38;
     for (size_t i = 0; i < SETTINGS_UI_MAX_ITEMS; ++i) {
@@ -1724,6 +1782,8 @@ void LcdDisplay::EnsureSettingsPage() {
         lv_obj_align(settings_item_index_labels_[i], LV_ALIGN_LEFT_MID, 0, 0);
 
         settings_item_labels_[i] = lv_label_create(settings_item_cards_[i]);
+        lv_obj_set_width(settings_item_labels_[i], card_width - 52);
+        lv_label_set_long_mode(settings_item_labels_[i], LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_font(settings_item_labels_[i], text_font, 0);
         lv_obj_set_style_text_color(settings_item_labels_[i], lv_color_hex(0x26312F), 0);
         lv_label_set_text(settings_item_labels_[i], "");
@@ -1832,6 +1892,7 @@ void LcdDisplay::ShowSettingsMenu(const char* title,
 
     lv_obj_remove_flag(settings_root_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(settings_menu_box_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(settings_action_button_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(settings_detail_box_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(settings_modal_mask_, LV_OBJ_FLAG_HIDDEN);
 
@@ -1847,6 +1908,7 @@ void LcdDisplay::ShowSettingsMenu(const char* title,
         }
 
         lv_obj_remove_flag(settings_item_cards_[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_align(settings_item_cards_[i], LV_ALIGN_TOP_MID, 0, 6 + static_cast<int>(i) * 45);
         char index_text[8] = {0};
         std::snprintf(index_text, sizeof(index_text), "%02u", static_cast<unsigned>(i + 1));
         lv_label_set_text(settings_item_index_labels_[i], index_text);
@@ -1867,6 +1929,69 @@ void LcdDisplay::ShowSettingsMenu(const char* title,
     }
     if (selected_index < shown_count) {
         lv_obj_scroll_to_view_recursive(settings_item_cards_[selected_index], LV_ANIM_ON);
+    }
+    lv_obj_move_foreground(settings_root_);
+}
+
+void LcdDisplay::ShowSettingsActionMenu(const char* title,
+                                        const char* action_text,
+                                        const char* const* items,
+                                        size_t item_count,
+                                        size_t selected_index,
+                                        const char* hint) {
+    DisplayLockGuard lock(this);
+    EnsureSettingsPage();
+
+    lv_obj_remove_flag(settings_root_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(settings_menu_box_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(settings_action_button_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(settings_detail_box_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(settings_modal_mask_, LV_OBJ_FLAG_HIDDEN);
+
+    lv_label_set_text(settings_title_label_, title ? title : "设置中心");
+    lv_label_set_text(settings_subtitle_label_, "家属发来的未读消息");
+    lv_label_set_text(settings_footer_label_, hint ? hint : "");
+    lv_label_set_text(settings_action_label_, action_text ? action_text : "全部已读");
+
+    const bool action_selected = selected_index == 0;
+    lv_obj_set_style_bg_color(settings_action_button_,
+                              lv_color_hex(action_selected ? 0x176B5B : 0xEEF5F1), 0);
+    lv_obj_set_style_bg_opa(settings_action_button_, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(settings_action_button_,
+                                  lv_color_hex(action_selected ? 0xF2B36D : 0xB8C9C0), 0);
+    lv_obj_set_style_text_color(settings_action_label_,
+                                lv_color_hex(action_selected ? 0xFFFFFF : 0x176B5B), 0);
+
+    const size_t shown_count = std::min(item_count, static_cast<size_t>(SETTINGS_UI_MAX_ITEMS));
+    for (size_t i = 0; i < SETTINGS_UI_MAX_ITEMS; ++i) {
+        if (i >= shown_count) {
+            lv_obj_add_flag(settings_item_cards_[i], LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
+
+        lv_obj_remove_flag(settings_item_cards_[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_align(settings_item_cards_[i], LV_ALIGN_TOP_MID, 0, 46 + static_cast<int>(i) * 45);
+        char index_text[8] = {0};
+        std::snprintf(index_text, sizeof(index_text), "%02u", static_cast<unsigned>(i + 1));
+        lv_label_set_text(settings_item_index_labels_[i], index_text);
+        lv_label_set_text(settings_item_labels_[i], items[i] ? items[i] : "");
+
+        const bool item_selected = selected_index == i + 1;
+        lv_obj_set_style_bg_color(settings_item_cards_[i],
+                                  lv_color_hex(item_selected ? 0x176B5B : 0xF8FAF6), 0);
+        lv_obj_set_style_bg_opa(settings_item_cards_[i], LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(settings_item_cards_[i],
+                                      lv_color_hex(item_selected ? 0xF2B36D : 0xE2E7DE), 0);
+        lv_obj_set_style_text_color(settings_item_index_labels_[i],
+                                    lv_color_hex(item_selected ? 0xFAD7A4 : 0x8B968F), 0);
+        lv_obj_set_style_text_color(settings_item_labels_[i],
+                                    lv_color_hex(item_selected ? 0xFFFFFF : 0x26312F), 0);
+    }
+
+    if (action_selected) {
+        lv_obj_scroll_to_view_recursive(settings_action_button_, LV_ANIM_ON);
+    } else if (selected_index - 1 < shown_count) {
+        lv_obj_scroll_to_view_recursive(settings_item_cards_[selected_index - 1], LV_ANIM_ON);
     }
     lv_obj_move_foreground(settings_root_);
 }

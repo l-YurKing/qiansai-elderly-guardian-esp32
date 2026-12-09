@@ -90,6 +90,10 @@ public:
     virtual std::string GetSystemInfoJson();
     virtual std::string GetSystemPrompt();
     virtual void OnCloudStatusMessage(const cJSON* root) { (void)root; }
+    virtual void OnPriorityAlertMessage(const std::string& text, const std::string& source) {
+        (void)text;
+        (void)source;
+    }
     virtual BoardRuntimeConfig GetRuntimeConfig() const;
     virtual void SetPowerSaveLevel(PowerSaveLevel level) = 0;
     virtual std::string GetBoardJson() = 0;

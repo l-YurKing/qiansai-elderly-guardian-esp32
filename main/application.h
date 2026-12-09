@@ -111,6 +111,7 @@ public:
     bool UpgradeFirmware(const std::string& url, const std::string& version = "");
     bool CanEnterSleepMode();
     void SendMcpMessage(const std::string& payload);
+    void RequestFamilyCall();
     void SetAecMode(AecMode mode);
     AecMode GetAecMode() const { return aec_mode_; }
     void PlaySound(const std::string_view& sound);
@@ -150,6 +151,7 @@ private:
     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
     bool network_connected_ = false;
     std::atomic<bool> tts_start_pending_{false};
+    std::atomic<bool> family_call_active_{false};
     VoiceInteractionController voice_interaction_;
     int clock_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;

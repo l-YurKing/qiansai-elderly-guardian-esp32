@@ -649,6 +649,43 @@ void Application::InitializeProtocol() {
                         ui_.ClearGuidedStatus();
                         ui_.ShowDeviceState(GetDeviceState());
                     });
+                } else if (strcmp(command->valuestring, "priority_alert") == 0) {
+                    auto text = cJSON_GetObjectItem(root, "text");
+                    auto source = cJSON_GetObjectItem(root, "source");
+                    if (cJSON_IsString(text)) {
+                        Board::GetInstance().OnPriorityAlertMessage(
+                            text->valuestring,
+                            cJSON_IsString(source) ? source->valuestring : "system");
+                    } else {
+                        ESP_LOGW(TAG, "Priority alert command requires text");
+                    }
+                } else if (strcmp(command->valuestring, "family_call") == 0) {
+                    auto state = cJSON_GetObjectItem(root, "state");
+                    auto text = cJSON_GetObjectItem(root, "text");
+                    if (cJSON_IsString(state)) {
+                        const std::string call_state = state->valuestring;
+                        const std::string call_text = cJSON_IsString(text)
+                            ? text->valuestring
+                            : "";
+                        Schedule([this, call_state, call_text]() {
+                            if (call_state == "connected") {
+                                family_call_active_.store(true);
+                                ui_.ShowNotification("家属已接听", 2000);
+                                ui_.ShowSystemMessage("正在把您的声音传给家属");
+                                StartListening();
+                            } else if (call_state == "ended") {
+                                family_call_active_.store(false);
+                                StopListening();
+                                ui_.ShowNotification(
+                                    call_text.empty() ? "通话已结束" : call_text,
+                                    2500);
+                            } else {
+                                ui_.ShowNotification(
+                                    call_text.empty() ? "正在联系家属" : call_text,
+                                    2500);
+                            }
+                        });
+                    }
                 } else {
                     ESP_LOGW(TAG, "Unknown system command: %s", command->valuestring);
                 }
@@ -1090,6 +1127,9 @@ void Application::HandleStateChangedEvent() {
                 break;
             }
             ui_.ShowDeviceState(new_state);
+            if (family_call_active_.load()) {
+                ui_.ShowGuidedStatus("正在通话", "家属正在听您的声音");
+            }
 
             // Make sure the audio processor is running
             if (play_popup_on_listening_ || !audio_service_.IsAudioProcessorRunning()) {
@@ -1382,6 +1422,17 @@ void Application::SendMcpMessage(const std::string& payload) {
         if (protocol_) {
             protocol_->SendMcpMessage(payload);
         }
+    });
+}
+
+void Application::RequestFamilyCall() {
+    Schedule([this]() {
+        if (!protocol_ || GetDeviceState() != kDeviceStateIdle || IsAudioInputBlocked()) {
+            ui_.ShowNotification("当前无法呼叫家属", 2000);
+            return;
+        }
+        ui_.ShowNotification("正在联系家属", 2000);
+        protocol_->SendFamilyCallRequest();
     });
 }
 

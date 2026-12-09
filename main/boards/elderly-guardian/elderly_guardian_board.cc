@@ -153,13 +153,15 @@ constexpr const char* kSettingsSections[] = {
     "首页状态",
     "老人档案",
     "定时任务",
+    "家属留言",
     "摄像头状态",
     "删除人脸录入",
     "恢复出厂设置",
 };
 constexpr size_t kSettingsSectionCount = sizeof(kSettingsSections) / sizeof(kSettingsSections[0]);
-constexpr size_t kVisionStatusSectionIndex = 3;
-constexpr size_t kClearVisionFacesSectionIndex = 4;
+constexpr size_t kFamilyMessagesSectionIndex = 3;
+constexpr size_t kVisionStatusSectionIndex = 4;
+constexpr size_t kClearVisionFacesSectionIndex = 5;
 constexpr size_t kFactoryResetSectionIndex = kSettingsSectionCount - 1;
 
 struct MotorCommandResult {
@@ -985,10 +987,43 @@ void ElderlyGuardianBoard::OnCloudStatusMessage(const cJSON* root) {
         }
     }
 
+    const cJSON* family_messages = cJSON_GetObjectItemCaseSensitive(payload, "family_messages");
+    if (cJSON_IsObject(family_messages)) {
+        const cJSON* unread_count = cJSON_GetObjectItemCaseSensitive(family_messages, "unread_count");
+        next.family_message_unread_count = cJSON_IsNumber(unread_count) ? unread_count->valueint : 0;
+        const cJSON* items = cJSON_GetObjectItemCaseSensitive(family_messages, "items");
+        if (cJSON_IsArray(items)) {
+            const int item_count = std::min(cJSON_GetArraySize(items), 10);
+            for (int i = 0; i < item_count; ++i) {
+                cJSON* item = cJSON_GetArrayItem(items, i);
+                if (!cJSON_IsObject(item)) {
+                    continue;
+                }
+                CloudFamilyMessageItem message;
+                message.id = JsonStringField(item, "id");
+                message.text = JsonStringField(item, "text");
+                message.created_at = JsonStringField(item, "created_at");
+                if (!message.text.empty()) {
+                    next.family_messages.push_back(std::move(message));
+                }
+            }
+            if (next.family_message_unread_count <= 0) {
+                next.family_message_unread_count = static_cast<int>(next.family_messages.size());
+            }
+        }
+    }
+
     {
         std::lock_guard<std::mutex> lock(cloud_status_mutex_);
         cloud_status_ = next;
     }
+    const int family_message_count = next.family_message_unread_count;
+    Application::GetInstance().Schedule([this, family_message_count]() {
+        auto* display = GetDisplay();
+        if (display != nullptr) {
+            display->SetFamilyMessageCount(family_message_count);
+        }
+    });
     MaybeRefreshSettingsCloudStatusPage();
 }
 
@@ -1004,7 +1039,8 @@ void ElderlyGuardianBoard::MaybeRefreshSettingsCloudStatusPage() {
         should_refresh = settings_page_active_ &&
                          settings_section_open_ &&
                          settings_confirm_action_ == SettingsConfirmAction::kNone &&
-                         (settings_menu_index_ == 0 || settings_menu_index_ == 2);
+                         (settings_menu_index_ == 0 || settings_menu_index_ == 2 ||
+                          settings_menu_index_ == kFamilyMessagesSectionIndex);
     }
     if (!should_refresh) {
         return;
@@ -1016,7 +1052,8 @@ void ElderlyGuardianBoard::MaybeRefreshSettingsCloudStatusPage() {
             should_render = settings_page_active_ &&
                             settings_section_open_ &&
                             settings_confirm_action_ == SettingsConfirmAction::kNone &&
-                            (settings_menu_index_ == 0 || settings_menu_index_ == 2);
+                             (settings_menu_index_ == 0 || settings_menu_index_ == 2 ||
+                              settings_menu_index_ == kFamilyMessagesSectionIndex);
         }
         if (should_render) {
             RenderSettingsPage();
@@ -1245,10 +1282,31 @@ void ElderlyGuardianBoard::StartSettingsKeyTask() {
     xTaskCreate([](void* arg) {
         auto* board = static_cast<ElderlyGuardianBoard*>(arg);
         uint8_t last_key = kSettingsKeyNone;
+        int64_t confirm_pressed_at_us = 0;
+        bool confirm_long_handled = false;
+        bool confirm_long_attempted = false;
+        constexpr int64_t kConfirmLongPressUs = 1000LL * 1000LL;
 
         while (true) {
             const uint8_t key = board->io_expander_->ScanKey();
-            if (key != kSettingsKeyNone && last_key == kSettingsKeyNone) {
+            if (key == kSettingsKey2) {
+                if (last_key != kSettingsKey2) {
+                    confirm_pressed_at_us = esp_timer_get_time();
+                    confirm_long_handled = false;
+                    confirm_long_attempted = false;
+                } else if (!confirm_long_attempted &&
+                           esp_timer_get_time() - confirm_pressed_at_us >= kConfirmLongPressUs) {
+                    confirm_long_attempted = true;
+                    confirm_long_handled = board->HandleSettingsKeyLongPress(kSettingsKey2);
+                }
+            } else if (last_key == kSettingsKey2) {
+                if (!confirm_long_handled) {
+                    board->HandleSettingsKey(kSettingsKey2);
+                }
+                confirm_pressed_at_us = 0;
+                confirm_long_handled = false;
+                confirm_long_attempted = false;
+            } else if (key != kSettingsKeyNone && last_key == kSettingsKeyNone) {
                 board->HandleSettingsKey(key);
             }
             last_key = key;
@@ -1260,13 +1318,21 @@ void ElderlyGuardianBoard::StartSettingsKeyTask() {
 void ElderlyGuardianBoard::HandleSettingsKey(uint8_t key) {
     bool section_open = false;
     SettingsConfirmAction confirm_action = SettingsConfirmAction::kNone;
+    bool settings_active = false;
     {
         std::lock_guard<std::mutex> lock(settings_mutex_);
-        if (!settings_page_active_) {
-            return;
-        }
+        settings_active = settings_page_active_;
         section_open = settings_section_open_;
         confirm_action = settings_confirm_action_;
+    }
+
+    if (!settings_active) {
+        if (key == kSettingsKey0) {
+            HandleFamilyCallKey();
+        } else if (key == kSettingsKey3) {
+            EnterFamilyMessagesPage(true);
+        }
+        return;
     }
 
     if (confirm_action != SettingsConfirmAction::kNone) {
@@ -1285,7 +1351,9 @@ void ElderlyGuardianBoard::HandleSettingsKey(uint8_t key) {
 
     switch (key) {
         case kSettingsKey3:
-            if (section_open) {
+            if (section_open && settings_menu_index_ == kFamilyMessagesSectionIndex) {
+                MoveFamilyMessageSelection(-1);
+            } else if (section_open) {
                 auto* display = GetDisplay();
                 if (display != nullptr) {
                     display->ScrollSettingsDetail(-1);
@@ -1295,7 +1363,9 @@ void ElderlyGuardianBoard::HandleSettingsKey(uint8_t key) {
             }
             break;
         case kSettingsKey1:
-            if (section_open) {
+            if (section_open && settings_menu_index_ == kFamilyMessagesSectionIndex) {
+                MoveFamilyMessageSelection(1);
+            } else if (section_open) {
                 auto* display = GetDisplay();
                 if (display != nullptr) {
                     display->ScrollSettingsDetail(1);
@@ -1305,14 +1375,20 @@ void ElderlyGuardianBoard::HandleSettingsKey(uint8_t key) {
             }
             break;
         case kSettingsKey2:
-            OpenSettingsSection();
+            if (section_open && settings_menu_index_ == kFamilyMessagesSectionIndex) {
+                ActivateFamilyMessageSelection();
+            } else {
+                OpenSettingsSection();
+            }
             break;
         case kSettingsKey0:
             {
                 bool exit_page = false;
                 {
                     std::lock_guard<std::mutex> lock(settings_mutex_);
-                    if (settings_section_open_) {
+                    if (settings_section_open_ && family_messages_direct_entry_) {
+                        exit_page = true;
+                    } else if (settings_section_open_) {
                         settings_section_open_ = false;
                         settings_confirm_action_ = SettingsConfirmAction::kNone;
                     } else {
@@ -1331,6 +1407,161 @@ void ElderlyGuardianBoard::HandleSettingsKey(uint8_t key) {
     }
 }
 
+bool ElderlyGuardianBoard::HandleSettingsKeyLongPress(uint8_t key) {
+    if (key != kSettingsKey2) {
+        return false;
+    }
+
+    bool family_messages_open = false;
+    {
+        std::lock_guard<std::mutex> lock(settings_mutex_);
+        family_messages_open = settings_page_active_ &&
+                               settings_section_open_ &&
+                               settings_confirm_action_ == SettingsConfirmAction::kNone &&
+                               settings_menu_index_ == kFamilyMessagesSectionIndex;
+    }
+    if (!family_messages_open) {
+        return false;
+    }
+
+    MarkSelectedFamilyMessageRead();
+    return true;
+}
+
+void ElderlyGuardianBoard::HandleFamilyCallKey() {
+    auto& app = Application::GetInstance();
+    if (app.GetDeviceState() != kDeviceStateIdle || app.IsAudioInputBlocked()) {
+        auto* display = GetDisplay();
+        if (display != nullptr) {
+            display->ShowNotification("当前无法呼叫家属", 2000);
+        }
+        return;
+    }
+    app.RequestFamilyCall();
+}
+
+void ElderlyGuardianBoard::EnterFamilyMessagesPage(bool direct_entry) {
+    auto& app = Application::GetInstance();
+    if (direct_entry && (app.GetDeviceState() != kDeviceStateIdle || app.IsAudioInputBlocked())) {
+        auto* display = GetDisplay();
+        if (display != nullptr) {
+            display->ShowNotification("当前无法查看家属留言", 2000);
+        }
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(settings_mutex_);
+        settings_page_active_ = true;
+        settings_section_open_ = true;
+        settings_confirm_action_ = SettingsConfirmAction::kNone;
+        settings_menu_index_ = kFamilyMessagesSectionIndex;
+        family_message_index_ = 0;
+        family_messages_direct_entry_ = direct_entry;
+    }
+    RenderSettingsPage();
+}
+
+void ElderlyGuardianBoard::MoveFamilyMessageSelection(int delta) {
+    const CloudStatusCache cloud = GetCloudStatusCache();
+    {
+        std::lock_guard<std::mutex> lock(settings_mutex_);
+        const int count = static_cast<int>(cloud.family_messages.size()) + 1;
+        int next = static_cast<int>(family_message_index_) + delta;
+        if (next < 0) {
+            next = count - 1;
+        } else if (next >= count) {
+            next = 0;
+        }
+        family_message_index_ = static_cast<size_t>(next);
+    }
+    RenderSettingsPage();
+}
+
+void ElderlyGuardianBoard::ActivateFamilyMessageSelection() {
+    const CloudStatusCache cloud = GetCloudStatusCache();
+    size_t selected_index = 0;
+    {
+        std::lock_guard<std::mutex> lock(settings_mutex_);
+        selected_index = family_message_index_;
+    }
+
+    if (selected_index == 0) {
+        RequestFamilyMessageRead("", true);
+        return;
+    }
+
+    const size_t message_index = selected_index - 1;
+    if (message_index >= cloud.family_messages.size()) {
+        auto* display = GetDisplay();
+        if (display != nullptr) {
+            display->ShowNotification("暂无家属留言", 1800);
+        }
+        return;
+    }
+
+    const std::string spoken_text = "家属转告您：" + cloud.family_messages[message_index].text;
+    RequestSpeechAnnouncement(spoken_text, "family_message");
+    auto* display = GetDisplay();
+    if (display != nullptr) {
+        display->ShowNotification("正在播报家属留言", 1800);
+    }
+}
+
+void ElderlyGuardianBoard::MarkSelectedFamilyMessageRead() {
+    const CloudStatusCache cloud = GetCloudStatusCache();
+    size_t selected_index = 0;
+    {
+        std::lock_guard<std::mutex> lock(settings_mutex_);
+        selected_index = family_message_index_;
+    }
+
+    if (selected_index == 0) {
+        RequestFamilyMessageRead("", true);
+        return;
+    }
+
+    const size_t message_index = selected_index - 1;
+    if (message_index >= cloud.family_messages.size() ||
+        cloud.family_messages[message_index].id.empty()) {
+        auto* display = GetDisplay();
+        if (display != nullptr) {
+            display->ShowNotification("留言已更新，请重试", 1800);
+        }
+        return;
+    }
+    RequestFamilyMessageRead(cloud.family_messages[message_index].id, false);
+}
+
+void ElderlyGuardianBoard::RequestFamilyMessageRead(const std::string& message_id, bool mark_all) {
+    cJSON* payload = cJSON_CreateObject();
+    cJSON_AddStringToObject(payload, "jsonrpc", "2.0");
+    cJSON_AddStringToObject(payload, "method", "notifications/family_messages/mark_read");
+    cJSON* params = cJSON_AddObjectToObject(payload, "params");
+    cJSON_AddBoolToObject(params, "all", mark_all);
+    if (!mark_all) {
+        cJSON_AddStringToObject(params, "message_id", message_id.c_str());
+    }
+
+    char* payload_str = cJSON_PrintUnformatted(payload);
+    std::string payload_json = payload_str ? payload_str : "";
+    if (payload_str != nullptr) {
+        cJSON_free(payload_str);
+    }
+    cJSON_Delete(payload);
+
+    if (payload_json.empty()) {
+        ESP_LOGW(TAG, "Failed to build family message read payload");
+        return;
+    }
+
+    Application::GetInstance().SendMcpMessage(payload_json);
+    auto* display = GetDisplay();
+    if (display != nullptr) {
+        display->ShowNotification(mark_all ? "正在标记全部已读" : "正在标记已读", 1500);
+    }
+}
+
 void ElderlyGuardianBoard::EnterSettingsPage() {
     {
         std::lock_guard<std::mutex> lock(settings_mutex_);
@@ -1338,6 +1569,8 @@ void ElderlyGuardianBoard::EnterSettingsPage() {
         settings_section_open_ = false;
         settings_confirm_action_ = SettingsConfirmAction::kNone;
         settings_menu_index_ = 0;
+        family_message_index_ = 0;
+        family_messages_direct_entry_ = false;
     }
     RenderSettingsPage();
 }
@@ -1348,6 +1581,7 @@ void ElderlyGuardianBoard::ExitSettingsPage() {
         settings_page_active_ = false;
         settings_section_open_ = false;
         settings_confirm_action_ = SettingsConfirmAction::kNone;
+        family_messages_direct_entry_ = false;
     }
 
     auto* display = GetDisplay();
@@ -1524,6 +1758,29 @@ void ElderlyGuardianBoard::RenderSettingsPage() {
     auto* display = GetDisplay();
     if (display != nullptr) {
         if (section_open) {
+            if (selected_index == kFamilyMessagesSectionIndex) {
+                const CloudStatusCache cloud = GetCloudStatusCache();
+                size_t message_index = 0;
+                {
+                    std::lock_guard<std::mutex> lock(settings_mutex_);
+                    if (family_message_index_ > cloud.family_messages.size()) {
+                        family_message_index_ = 0;
+                    }
+                    message_index = family_message_index_;
+                }
+                std::vector<const char*> message_labels;
+                message_labels.reserve(cloud.family_messages.size());
+                for (const auto& message : cloud.family_messages) {
+                    message_labels.push_back(message.text.c_str());
+                }
+                display->ShowSettingsActionMenu("家属留言",
+                                                "全部已读",
+                                                message_labels.data(),
+                                                message_labels.size(),
+                                                message_index,
+                                                "KEY2 操作 · 长按KEY2 已读 · KEY0 返回");
+                return;
+            }
             const std::string detail = BuildSettingsSectionText();
             if (confirm_action == SettingsConfirmAction::kFactoryReset) {
                 display->ShowSettingsMenu("设置中心",
@@ -2001,6 +2258,25 @@ void ElderlyGuardianBoard::StartReminderAlertSequence(const std::string& text, c
             reminder_alert_controller_->StartReminderAlert(REMINDER_BUZZER_ON_MS + REMINDER_BUZZER_OFF_MS);
         }
     }
+}
+
+void ElderlyGuardianBoard::OnPriorityAlertMessage(const std::string& text,
+                                                  const std::string& source) {
+    if (text.empty()) {
+        return;
+    }
+
+    ESP_LOGW(TAG, "Priority alert received source=%s text=%s",
+             source.c_str(), text.c_str());
+    StartReminderAlertSequence(text, source.empty() ? "system" : source.c_str());
+    Application::GetInstance().Schedule([this, text]() {
+        auto* display = GetDisplay();
+        if (display != nullptr) {
+            display->HideCountdown();
+            display->ShowNotification(text.c_str(), 10000);
+            display->SetChatMessage("system", text.c_str());
+        }
+    });
 }
 
 void ElderlyGuardianBoard::RunReminderAlertSequence(uint32_t generation,

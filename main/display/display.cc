@@ -72,6 +72,10 @@ void Display::SetFaceRecognitionStatus(const char* status) {
     ESP_LOGW(TAG, "SetFaceRecognitionStatus: %s", status ? status : "");
 }
 
+void Display::SetFamilyMessageCount(int count) {
+    ESP_LOGW(TAG, "SetFamilyMessageCount: %d", count);
+}
+
 void Display::ShowSettingsMenu(const char* title,
                                const char* const* items,
                                size_t item_count,
@@ -81,6 +85,17 @@ void Display::ShowSettingsMenu(const char* title,
     (void)item_count;
     (void)selected_index;
     ESP_LOGW(TAG, "ShowSettingsMenu: %s / %s", title ? title : "", hint ? hint : "");
+}
+
+void Display::ShowSettingsActionMenu(const char* title,
+                                     const char* action_text,
+                                     const char* const* items,
+                                     size_t item_count,
+                                     size_t selected_index,
+                                     const char* hint) {
+    (void)action_text;
+    const size_t item_index = selected_index > 0 ? selected_index - 1 : 0;
+    ShowSettingsMenu(title, items, item_count, item_index, hint);
 }
 
 void Display::ShowSettingsDetail(const char* title, const char* body, const char* hint) {

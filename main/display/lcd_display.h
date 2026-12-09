@@ -14,7 +14,7 @@
 #include <memory>
 
 #define PREVIEW_IMAGE_DURATION_MS 5000
-#define SETTINGS_UI_MAX_ITEMS 6
+#define SETTINGS_UI_MAX_ITEMS 10
 
 class LvglTheme;
 
@@ -37,6 +37,7 @@ protected:
     lv_obj_t* hero_hint_label_ = nullptr;
     lv_obj_t* state_badge_label_ = nullptr;
     lv_obj_t* state_pulse_obj_ = nullptr;
+    lv_obj_t* family_message_badge_label_ = nullptr;
     lv_obj_t* vision_face_label_ = nullptr;
     lv_obj_t* countdown_panel_ = nullptr;
     lv_obj_t* countdown_title_label_ = nullptr;
@@ -47,6 +48,8 @@ protected:
     lv_obj_t* settings_title_label_ = nullptr;
     lv_obj_t* settings_subtitle_label_ = nullptr;
     lv_obj_t* settings_menu_box_ = nullptr;
+    lv_obj_t* settings_action_button_ = nullptr;
+    lv_obj_t* settings_action_label_ = nullptr;
     lv_obj_t* settings_detail_box_ = nullptr;
     lv_obj_t* settings_detail_label_ = nullptr;
     lv_obj_t* settings_modal_mask_ = nullptr;
@@ -69,6 +72,7 @@ protected:
     std::unique_ptr<LvglImage> preview_image_cached_ = nullptr;
     int64_t countdown_end_epoch_ = 0;
     int64_t countdown_total_seconds_ = 0;
+    std::atomic<int> family_message_count_{0};
     bool hide_subtitle_ = false;  // Control whether to hide chat messages/subtitles
 
     void InitializeLcdThemes();
@@ -96,11 +100,18 @@ public:
     virtual void ShowTaskProgress(const char* title, const char* message, int current, int total) override;
     virtual void HideCountdown() override;
     virtual void SetFaceRecognitionStatus(const char* status) override;
+    virtual void SetFamilyMessageCount(int count) override;
     virtual void ShowSettingsMenu(const char* title,
                                   const char* const* items,
                                   size_t item_count,
                                   size_t selected_index,
                                   const char* hint) override;
+    virtual void ShowSettingsActionMenu(const char* title,
+                                        const char* action_text,
+                                        const char* const* items,
+                                        size_t item_count,
+                                        size_t selected_index,
+                                        const char* hint) override;
     virtual void ShowSettingsDetail(const char* title, const char* body, const char* hint) override;
     virtual void ShowSettingsConfirm(const char* title,
                                      const char* body,

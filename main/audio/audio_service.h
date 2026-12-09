@@ -5,6 +5,8 @@
 #include <deque>
 #include <condition_variable>
 #include <chrono>
+#include <atomic>
+#include <cstdint>
 #include <mutex>
 
 #include <freertos/FreeRTOS.h>
@@ -178,7 +180,17 @@ private:
     bool audio_processor_initialized_ = false;
     bool voice_detected_ = false;
     bool service_stopped_ = true;
-    bool audio_input_need_warmup_ = false;
+    std::atomic<bool> audio_input_need_warmup_{false};
+
+    std::mutex wake_handoff_mutex_;
+    std::vector<int16_t> wake_handoff_samples_;
+    bool wake_handoff_active_ = false;
+    int64_t wake_handoff_started_us_ = 0;
+    int64_t wake_handoff_timeout_us_ = 0;
+    size_t wake_handoff_capacity_samples_ = 0;
+    size_t wake_handoff_pretrigger_samples_ = 0;
+    std::atomic<int64_t> wake_handoff_replayed_us_{0};
+    std::atomic<bool> wake_handoff_waiting_for_first_vad_{false};
 
     esp_timer_handle_t audio_power_timer_ = nullptr;
     std::chrono::steady_clock::time_point last_input_time_;
@@ -190,6 +202,11 @@ private:
     void PushTaskToEncodeQueue(AudioTaskType type, std::vector<int16_t>&& pcm);
     void SetDecodeSampleRate(int sample_rate, int frame_duration);
     void CheckAndUpdateAudioPowerState();
+    void BeginWakeToListeningHandoff();
+    void TrackWakeHandoffFrame(std::vector<int16_t>&& data);
+    bool ReplayWakeToListeningHandoff();
+    bool HasValidWakeToListeningHandoff();
+    void CancelWakeToListeningHandoff();
 };
 
 #endif
