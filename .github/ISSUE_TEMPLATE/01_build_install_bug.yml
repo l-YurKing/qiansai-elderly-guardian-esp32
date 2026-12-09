@@ -8,7 +8,7 @@ body:
       label: Answers checklist.
       description: Before submitting a new issue, please follow the checklist and try to find the answer.
       options:
-        - label: I have read the documentation [XiaoZhi AI Programming Guide](https://ccnphfhqs21z.feishu.cn/wiki/F5krwD16viZoF0kKkvDcrZNYnhb) and the issue is not addressed there.
+        - label: I have checked the [project documentation](https://github.com/l-YurKing/qiansai-elderly-guardian-esp32#readme) and did not find an answer.
           required: true
         - label: I have updated my branch (master or release) to the latest version and checked that the issue is present there.
           required: true
@@ -42,7 +42,7 @@ body:
         - Command line with CMake
         - Command line with idf.py
         - CLion IDE
-        - VS Code IDE/Cursor
+        - VS Code
         - Other (please specify in More Information)
     validations:
       required: true
